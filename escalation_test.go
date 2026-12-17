@@ -49,7 +49,7 @@ func stateOf(w watcher, tool string) reminderState {
 
 func TestEscalationSameBatch(t *testing.T) {
 	w, slept := escWatcher(t, nil)
-	for i, want := range []time.Duration{2, 4, 6, 8} {
+	for i, want := range []time.Duration{2, 4, 8, 10} {
 		got, code := fire(t, w, slept, tasksJSON("a"))
 		if code != 2 || got != want*time.Minute {
 			t.Fatalf("reminder %d: code=%d wait=%v, want %v", i+1, code, got, want*time.Minute)
@@ -80,7 +80,7 @@ func TestEscalationFinishedJobKeepsLadder(t *testing.T) {
 	if err := writeState(statePath(w.dir, "claude", "s1"), reminderState{IDs: []string{"a", "b"}, Step: 3}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := fire(t, w, slept, tasksJSON("a")); got != 6*time.Minute {
+	if got, _ := fire(t, w, slept, tasksJSON("a")); got != 8*time.Minute {
 		t.Fatalf("finished job without a new one must keep the ladder, waited %v", got)
 	}
 	if st := stateOf(w, "claude"); st.Step != 4 || len(st.IDs) != 1 {
@@ -213,5 +213,41 @@ func TestInstallLongTimeoutAndUpdate(t *testing.T) {
 		if strings.Contains(s, `"timeout": 180`) || strings.Count(s, "86400") < 1 {
 			t.Fatalf("%s: timeout not updated: %s", p, s)
 		}
+	}
+}
+
+func TestWaitForDoublesThenCaps(t *testing.T) {
+	want := []int{60, 120, 240, 480, 600, 600}
+	for i, w := range want {
+		if got := waitFor(60, i+1, 600); got != time.Duration(w)*time.Second {
+			t.Fatalf("step %d: got %v, want %ds", i+1, got, w)
+		}
+	}
+	if got := waitFor(60, 100000, 600); got != 600*time.Second {
+		t.Fatalf("huge step: %v", got)
+	}
+	if got := waitFor(900, 1, 600); got != 600*time.Second {
+		t.Fatalf("interval above cap: %v", got)
+	}
+}
+
+func TestEscalationClaudeSequenceWithMaxWait(t *testing.T) {
+	w, slept := escWatcher(t, nil)
+	for i, want := range []int{60, 120, 240, 480, 600, 600} {
+		*slept = 0
+		var out, errb bytes.Buffer
+		code := run([]string{"hook", "claude", "--interval", "60", "--max-wait", "600"}, strings.NewReader(tasksJSON("a")), &out, &errb, w)
+		if got := *slept - w.grace; code != 2 || got != time.Duration(want)*time.Second {
+			t.Fatalf("reminder %d: code=%d wait=%v, want %ds", i+1, code, got, want)
+		}
+	}
+}
+
+func TestMaxWaitFlagInCommand(t *testing.T) {
+	if c := hookCommand("lazymf", "claude", 60, 60, 5, 600, "", ""); strings.Contains(c, "--max-wait") {
+		t.Fatalf("default max-wait must not be written: %s", c)
+	}
+	if c := hookCommand("lazymf", "claude", 60, 60, 5, 300, "", ""); !strings.HasSuffix(c, "--max-wait 300") {
+		t.Fatalf("max-wait missing: %s", c)
 	}
 }

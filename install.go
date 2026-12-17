@@ -15,8 +15,8 @@ import (
 
 const backupSuffix = ".bak-lazymf"
 
-// hookTimeout (seconds) is the Stop hook timeout. Reminders wait interval x step with no cap, so the
-// tool must not kill the hook while it sleeps.
+// hookTimeout (seconds) is the Stop hook timeout. Reminders wait interval x 2^(step-1), capped at
+// --max-wait, so the tool must not kill the hook while it sleeps.
 const hookTimeout = 86400
 
 var supportedTools = []string{"claude", "codex", "copilot"}
@@ -28,13 +28,14 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) int {
 	interval := fs.Int("interval", defaultInterval, "seconds between reminders")
 	maxAge := fs.Int("max-age", defaultMaxAge, "minutes after which a registry entry (Codex, Copilot) is dropped")
 	stuck := fs.Int("stuck", defaultStuck, "minutes without output after which a job is flagged as likely stuck (Claude Code)")
+	maxWait := fs.Int("max-wait", defaultMaxWait, "seconds: cap of the doubling wait between reminders")
 	home := fs.String("home", "", "home directory to configure (default: the user's home)")
 	mode := fs.String("mode", "auto", "Claude Code mode: auto, rewake or block")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *interval < 1 || *maxAge < 1 || *stuck < 1 {
-		fmt.Fprintln(stderr, "lazymf: --interval, --max-age and --stuck must be >= 1")
+	if *interval < 1 || *maxAge < 1 || *stuck < 1 || *maxWait < 1 {
+		fmt.Fprintln(stderr, "lazymf: --interval, --max-age, --stuck and --max-wait must be >= 1")
 		return 2
 	}
 	if *mode != "auto" && *mode != "rewake" && *mode != "block" {
@@ -89,7 +90,7 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) int {
 		var changed bool
 		var err error
 		if install {
-			changed, err = installTool(*home, t, bin, *interval, *maxAge, *stuck, claudeMode, marker)
+			changed, err = installTool(*home, t, bin, *interval, *maxAge, *stuck, *maxWait, claudeMode, marker)
 		} else {
 			changed, err = uninstallTool(*home, t, marker)
 		}
@@ -134,13 +135,16 @@ func contains(l []string, s string) bool {
 	return false
 }
 
-func hookCommand(bin, tool string, interval, maxAge, stuck int, event, mode string) string {
+func hookCommand(bin, tool string, interval, maxAge, stuck, maxWait int, event, mode string) string {
 	c := fmt.Sprintf(`"%s" hook %s --interval %d`, bin, tool, interval)
 	if tool != "claude" && maxAge != defaultMaxAge {
 		c += fmt.Sprintf(" --max-age %d", maxAge)
 	}
 	if tool == "claude" && stuck != defaultStuck {
 		c += fmt.Sprintf(" --stuck %d", stuck)
+	}
+	if maxWait != defaultMaxWait {
+		c += fmt.Sprintf(" --max-wait %d", maxWait)
 	}
 	if tool == "claude" && mode == "block" {
 		c += " --mode block"
@@ -166,11 +170,11 @@ func isOurs(cmd, tool string) bool {
 	return strings.Contains(strings.ToLower(cmd), "lazymf") && strings.Contains(cmd, " hook "+tool)
 }
 
-func installTool(home, tool, bin string, interval, maxAge, stuck int, claudeMode, marker string) (bool, error) {
+func installTool(home, tool, bin string, interval, maxAge, stuck, maxWait int, claudeMode, marker string) (bool, error) {
 	switch tool {
 	case "claude":
 		stop := map[string]any{
-			"type": "command", "command": hookCommand(bin, tool, interval, maxAge, stuck, "", claudeMode),
+			"type": "command", "command": hookCommand(bin, tool, interval, maxAge, stuck, maxWait, "", claudeMode),
 			"timeout": hookTimeout,
 		}
 		if claudeMode != "block" {
@@ -178,17 +182,17 @@ func installTool(home, tool, bin string, interval, maxAge, stuck int, claudeMode
 		}
 		return editClaudeSettings(home, marker, map[string]map[string]any{"Stop": stop}, true, claudeMode == "block")
 	case "codex":
-		cmd := codexCommand(hookCommand(bin, tool, interval, maxAge, stuck, "", ""), runtime.GOOS)
+		cmd := codexCommand(hookCommand(bin, tool, interval, maxAge, stuck, maxWait, "", ""), runtime.GOOS)
 		entries := map[string]map[string]any{
 			"Stop":          {"type": "command", "command": cmd, "timeout": hookTimeout},
 			"SubagentStart": {"type": "command", "command": cmd, "timeout": 10},
 			"SubagentStop":  {"type": "command", "command": cmd, "timeout": 10},
 		}
-		post := codexCommand(hookCommand(bin, tool, interval, maxAge, stuck, "posttooluse", ""), runtime.GOOS)
+		post := codexCommand(hookCommand(bin, tool, interval, maxAge, stuck, maxWait, "posttooluse", ""), runtime.GOOS)
 		entries["PostToolUse"] = map[string]any{"type": "command", "command": post, "timeout": 10, "matcher": ".*"}
 		return editHooksJSON(filepath.Join(home, ".codex", "hooks.json"), tool, entries, true, nil)
 	case "copilot":
-		return installCopilot(home, bin, interval, maxAge, stuck)
+		return installCopilot(home, bin, interval, maxAge, stuck, maxWait)
 	}
 	return false, fmt.Errorf("unsupported tool %q", tool)
 }
@@ -330,9 +334,9 @@ func copilotFile(home string) string {
 }
 
 // installCopilot owns a separate file: Copilot loads every *.json in ~/.copilot/hooks.
-func installCopilot(home, bin string, interval, maxAge, stuck int) (bool, error) {
+func installCopilot(home, bin string, interval, maxAge, stuck, maxWait int) (bool, error) {
 	mk := func(event string, timeout int) []any {
-		c := hookCommand(bin, "copilot", interval, maxAge, stuck, event, "")
+		c := hookCommand(bin, "copilot", interval, maxAge, stuck, maxWait, event, "")
 		return []any{map[string]any{
 			"type": "command", "bash": c, "powershell": "& " + c, "timeoutSec": timeout,
 		}}

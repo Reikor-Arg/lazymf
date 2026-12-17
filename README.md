@@ -9,7 +9,7 @@ doing.*
 
 When the main AI session launches subagents, background shell commands or workflows and then goes
 quiet, nothing tells it they are still running. `lazymf` hooks into the end-of-turn hook of the
-tool and sends one fixed reminder after an escalating wait (`--interval` x step, see below):
+tool and sends one fixed reminder after an escalating wait (`--interval` doubling up to `--max-wait`, see below):
 
 > lazymf: background jobs (subagents, shell tasks or workflows) are still running. Do not just confirm they are needed - verify each one is actually progressing: check the last-modified time of its output file or transcript and read only its last few lines. A job with no new output for several minutes, or waiting for something that will never arrive (a notification, a background test run), is stuck: stop it and finish or relaunch the work yourself. Then report each job as progressing or stuck/stopped.
 
@@ -26,16 +26,16 @@ wrote output, measured by `lazymf` itself (no tokens spent):
 
 - No background daemon. The clock is the tool's own end-of-turn hook.
 - **Escalating wait.** A fixed interval gets annoying, so the wait before each reminder is
-  `--interval x step`. With `--interval 120` the reminders come after 2, 4, 6, 8, 10... minutes, with
-  no cap. The step is kept per tool and session in `<user cache dir>/lazymf/<tool>-<session>.state`
+  `--interval` doubled at each step, capped at `--max-wait` (default 600 s). With `--interval 60` the
+  reminders come after 1, 2, 4, 8 minutes and then every 10 minutes (10, 10, 10...). The step is kept per tool and session in `<user cache dir>/lazymf/<tool>-<session>.state`
   (JSON `{"ids": [...], "step": N}`, mode 0600) and is only written when a reminder is actually
   delivered (`{ids: live job ids at that moment, step: step+1}`). When the hook starts, if any live job id
   is not in the saved `ids`, the step goes back to 1; otherwise it keeps the saved step (1 without
   state). A job that finished without another one appearing does not reset the ladder. If nothing
-  is alive when the hook would speak, the state is deleted and the next batch starts at 2 minutes. A
+  is alive when the hook would speak, the state is deleted and the next batch starts again at the first (shortest) wait. A
   hook that stays silent (token replaced, nothing alive at start) leaves the state untouched. The
   10 s token check and the grace margin are unchanged.
-- **Hook timeout.** Since the wait has no cap, `install` writes a timeout of 86400 s (24 h) on the
+- **Hook timeout.** Since the wait can reach `--max-wait`, `install` writes a timeout of 86400 s (24 h) on the
   `Stop`/`agentStop` hook of every tool, so the tool does not kill the hook while it sleeps.
   Re-running `install` replaces the lazymf entry and updates the timeout of an already installed
   hook. Claude Code: `timeout` in `settings.json`. Codex: `timeout` in `hooks.json` (seconds, default
@@ -98,6 +98,7 @@ executable and run:
 ```
 lazymf install                       # every detected tool, 60 s interval
 lazymf install --tool claude --interval 120
+lazymf install --tool claude --max-wait 900   # cap of the doubling wait, in seconds (default 600)
 lazymf install --tool claude --stuck 10     # flag jobs idle for 10+ min as likely stuck (default 5)
 lazymf install --tool codex --max-age 180   # registry entries (Codex, Copilot) expire after 180 min
 lazymf install --mode block         # force the blocking Stop hook for Claude Code (auto by default)

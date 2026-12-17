@@ -324,10 +324,10 @@ func TestReminderNoTranscriptPathNoList(t *testing.T) {
 }
 
 func TestStuckFlagInstall(t *testing.T) {
-	if c := hookCommand("lazymf", "claude", 60, 60, 5, "", ""); strings.Contains(c, "--stuck") {
+	if c := hookCommand("lazymf", "claude", 60, 60, 5, 600, "", ""); strings.Contains(c, "--stuck") {
 		t.Fatal(c)
 	}
-	if c := hookCommand("lazymf", "claude", 60, 60, 9, "", ""); !strings.HasSuffix(c, "--stuck 9") {
+	if c := hookCommand("lazymf", "claude", 60, 60, 9, 600, "", ""); !strings.HasSuffix(c, "--stuck 9") {
 		t.Fatal(c)
 	}
 }

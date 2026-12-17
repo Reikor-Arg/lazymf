@@ -101,3 +101,26 @@ func TestStopUpdatesLast(t *testing.T) {
 		t.Fatalf("Stop must set last/since: %+v", st)
 	}
 }
+
+func TestPostToolUseCapsAtMaxWait(t *testing.T) {
+	w, _ := escWatcher(t, nil)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	base := time.Now()
+	addJob(t, w, "a", base)
+	if err := writeState(statePath(w.dir, "codex", "s1"), reminderState{IDs: []string{"a"}, Step: 6, Last: base.Unix(), Since: base.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	run1 := func(secs int) string {
+		clockAt(&w, base, secs)
+		var out, errb bytes.Buffer
+		in := `{"session_id":"s1","hook_event_name":"PostToolUse"}`
+		run([]string{"hook", "codex", "--event", "posttooluse", "--interval", "60", "--max-wait", "600"}, strings.NewReader(in), &out, &errb, w)
+		return out.String()
+	}
+	if got := run1(599); got != "" {
+		t.Fatalf("must wait the 600 s cap, not 1920 s: spoke at 599 s: %q", got)
+	}
+	if got := run1(600); got == "" {
+		t.Fatal("must speak at 600 s (cap)")
+	}
+}

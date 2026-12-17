@@ -15,11 +15,13 @@ var version = "dev"
 const usage = `lazymf - reminds your AI that it has background jobs running
 
 Usage:
-  lazymf hook <tool> [--interval N] [--max-age MIN] [--stuck MIN] [--mode auto|rewake|block] [--message S] [--event E]   (reads the hook JSON on stdin)
-  lazymf install   [--tool X] [--interval N] [--max-age MIN] [--stuck MIN] [--mode auto|rewake|block] [--home DIR]
+  lazymf hook <tool> [--interval N] [--max-age MIN] [--stuck MIN] [--max-wait SEC] [--mode auto|rewake|block] [--message S] [--event E]   (reads the hook JSON on stdin)
+  lazymf install   [--tool X] [--interval N] [--max-age MIN] [--stuck MIN] [--max-wait SEC] [--mode auto|rewake|block] [--home DIR]
   lazymf doctor    [--home DIR]
   lazymf uninstall [--tool X] [--home DIR]
   lazymf version
+
+Waits between reminders double from --interval (60 s: 1, 2, 4, 8 min) up to --max-wait (default 600 s = 10 min), then stay fixed.
 
 Tools: claude, codex, copilot (or "all" for install/uninstall)
 `

@@ -22,7 +22,8 @@ const (
 	graceStep       = 5 * time.Second
 	defaultStuck    = 5 // minutes without output before a job is flagged
 	maxJobLines     = 20
-	defaultMaxAge   = 60 // minutes before a registry entry is considered dead
+	defaultMaxAge   = 60  // minutes before a registry entry is considered dead
+	defaultMaxWait  = 600 // seconds: cap of the doubling wait between reminders
 	defaultMessage  = "lazymf: background jobs (subagents, shell tasks or workflows) are still running. Do not just confirm they are needed - verify each one is actually progressing: check the last-modified time of its output file or transcript and read only its last few lines. A job with no new output for several minutes, or waiting for something that will never arrive (a notification, a background test run), is stuck: stop it and finish or relaunch the work yourself. Then report each job as progressing or stuck/stopped."
 )
 
@@ -119,6 +120,23 @@ func writeState(path string, st reminderState) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+// waitFor is the wait before a reminder: interval doubled for each step after the first
+// (interval x 2^(step-1)), capped at maxWait seconds.
+func waitFor(interval, step, maxWait int) time.Duration {
+	capD := time.Duration(maxWait) * time.Second
+	d := time.Duration(interval) * time.Second
+	for i := 1; i < step; i++ {
+		d *= 2
+		if d >= capD {
+			return capD
+		}
+	}
+	if d > capD {
+		return capD
+	}
+	return d
+}
+
 // nextStep is 1 when any live id is not in the saved state, otherwise the saved step.
 func nextStep(st reminderState, live []string) int {
 	if hasNewID(st, live) || st.Step < 1 {
@@ -177,6 +195,7 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, w watcher
 	message := fs.String("message", defaultMessage, "reminder text")
 	maxAge := fs.Int("max-age", defaultMaxAge, "minutes after which a registry entry is dropped")
 	stuck := fs.Int("stuck", defaultStuck, "minutes without output after which a job is flagged as likely stuck")
+	maxWait := fs.Int("max-wait", defaultMaxWait, "seconds: cap of the doubling wait between reminders")
 	event := fs.String("event", "", "hook event name (overrides the one in the JSON)")
 	mode := fs.String("mode", "auto", "claude only: auto/rewake (async, exit 2) or block (sync, decision block)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -200,6 +219,10 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, w watcher
 	}
 	if *maxAge < 1 {
 		fmt.Fprintln(stderr, "lazymf hook: --max-age must be >= 1")
+		return 1
+	}
+	if *maxWait < 1 {
+		fmt.Fprintln(stderr, "lazymf hook: --max-wait must be >= 1")
 		return 1
 	}
 	var in hookInput
@@ -246,7 +269,7 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, w watcher
 		if tool != "codex" {
 			return 0
 		}
-		return codexPostToolUse(stdout, stderr, w, reg, sid, *interval, *maxAge, *stuck, *message)
+		return codexPostToolUse(stdout, stderr, w, reg, sid, *interval, *maxAge, *stuck, *maxWait, *message)
 	case "stop", "agentstop", "":
 	default:
 		return 0
@@ -281,7 +304,7 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, w watcher
 		fmt.Fprintf(stderr, "lazymf hook: %v\n", err)
 		return 1
 	}
-	total := time.Duration(*interval) * time.Second * time.Duration(step)
+	total := waitFor(*interval, step, *maxWait)
 	for waited := time.Duration(0); waited < total; {
 		step := w.poll
 		if total-waited < step {
@@ -467,8 +490,8 @@ func jobList(in hookInput, now time.Time, stuck time.Duration) (out string) {
 
 // codexPostToolUse runs on every wait_agent result in Codex: the parent polls its subagents in a
 // loop, so the turn never ends and Stop never fires. It never sleeps; it speaks (as additionalContext)
-// only when interval x step has passed since the last delivery (or since the batch started).
-func codexPostToolUse(stdout, stderr io.Writer, w watcher, reg, sid string, interval, maxAge, stuck int, message string) int {
+// only when interval x 2^(step-1), capped at max-wait, has passed since the last delivery (or since the batch started).
+func codexPostToolUse(stdout, stderr io.Writer, w watcher, reg, sid string, interval, maxAge, stuck, maxWait int, message string) int {
 	now := w.now()
 	ids := registryLiveIDs(reg, now, time.Duration(maxAge)*time.Minute)
 	if len(ids) == 0 {
@@ -484,7 +507,7 @@ func codexPostToolUse(stdout, stderr io.Writer, w watcher, reg, sid string, inte
 	if ref == 0 {
 		ref = st.Since
 	}
-	if now.Unix() < ref+int64(interval)*int64(step) {
+	if now.Unix() < ref+int64(waitFor(interval, step, maxWait)/time.Second) {
 		if err := writeState(statePth, reminderState{IDs: ids, Step: step, Last: st.Last, Since: st.Since}); err != nil {
 			fmt.Fprintf(stderr, "lazymf hook: %v\n", err)
 		}
